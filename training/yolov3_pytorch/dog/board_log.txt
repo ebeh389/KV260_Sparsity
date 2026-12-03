@@ -1,0 +1,37 @@
+dma_buffer_init: mapped 134217728 bytes, base phys=0x44e00000, vaddr=0xe351b8b7b000
+backend: REAL HARDWARE, input 416x416
+real weights loaded: 33.8 MB of the 128 MB region
+
+stage          shape          checksum                  min          max  saturated   time(s)
+conv0          16x416x416     00151ed658d8576c      -5.2915      54.8496          0     0.162
+pool1          16x208x208     000548417f6981e7      -3.4614      54.8496          0     0.008
+conv2          32x208x208     000a8ff17a5389b5      -7.7212      31.5620          0     0.117
+pool3          32x104x104     0002a35fdec97860      -4.0859      31.5620          0     0.004
+conv4          64x104x104     0005479adcbfc98a      -4.1934      22.0068          0     0.067
+pool5          64x52x52       000151a187f12ca4      -2.8574      22.0068          0     0.002
+conv6          128x52x52      0002a3d2efc4c360      -3.2178      21.1968          0     0.042
+pool7          128x26x26      0000a952bb671c39      -2.0654      21.1968          0     0.001
+conv8          256x26x26      000151eaa47966d7      -1.9360      17.7139          0     0.031
+pool9          256x13x13      000054b790caac90      -1.2573      17.7139          0     0.001
+conv10         512x13x13      0000a91569a627a0      -1.6943      13.8774          0     0.035
+pool11(s1)     512x13x13      0000a8c330eaf040      -1.2236      13.8774          0     0.005
+conv12         1024x13x13     000152123120ef00      -4.7524      39.5269          0     0.127
+conv13         256x13x13      00005437d633cb53      -0.8931       5.7188          0     0.038
+conv14         512x13x13      0000a8cf4086b38f      -1.0552       9.6235          0     0.035
+conv15(head0)  255x13x13      0000543db0e6618b     -19.4712       5.8823          0     0.020
+conv17         128x13x13      00002a8835c21d7d      -0.8491       8.8945          0     0.006
+upsample18     128x26x26      0000a939b4742164      -0.8491       8.8945          0     0.000
+concat19       384x26x26      0001fac868b1d346      -1.9360      17.7139          0     0.006
+conv19         256x26x26      000151b821f71a58      -1.0093       8.9087          0     0.080
+conv20(head1)  255x26x26      000150f574c550a3     -20.1445       5.8574          0     0.041
+
+forward pass: 0.827 s   total clipped values across all stages: 0
+
+comparison with PyTorch golden (tolerances: max|diff| <= 0.100, relRMS <= 2.0%):
+  route8   256x 26x 26  max|diff|= 0.07407  mean|diff|= 0.00249  relRMS= 0.664%  max|golden|=  17.699  (>0.05: 14 of 173056)  ok
+  route13  256x 13x 13  max|diff|= 0.07171  mean|diff|= 0.00316  relRMS= 1.271%  max|golden|=   5.700  (>0.05: 9 of 43264)  ok
+  head0    255x 13x 13  max|diff|= 0.17990  mean|diff|= 0.01992  relRMS= 0.340%  max|golden|=  19.291  (>0.05: 2748 of 43095)  ABOVE TOLERANCE
+  head1    255x 26x 26  max|diff|= 0.12776  mean|diff|= 0.01872  relRMS= 0.331%  max|golden|=  20.143  (>0.05: 8123 of 172380)  ABOVE TOLERANCE
+
+=== SOME CHECKPOINTS ARE ABOVE THE (PROVISIONAL) TOLERANCE ===
+wrote the board's four tensors to board_out.bin
