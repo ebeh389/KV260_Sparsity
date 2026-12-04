@@ -30,7 +30,7 @@ def main():
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ck = torch.load(a.ckpt, map_location=dev)
     anchors = ck["anchors"]
-    sc = T.QScheme(ck["scheme"]); sc.act_scales = ck["scales"]
+    sc = T.QScheme(ck["scheme"]); sc.act_scales = ck["scales"]; sc.hw_leaky = ck.get("hw_leaky", False)
     params = [(L["w"].to(dev), L["b"].to(dev)) for L in ck["layers"]]
     sc.qlayers = T.quant_layers(params, [L["act"] for L in ck["layers"]], sc.Wb)
     sc.qlayers = [(w.detach(), b.detach(), act) for w, b, act in sc.qlayers]

@@ -186,6 +186,11 @@ def forward(layers_q, scheme, x, record=None, gate=None):
         if gate is not None:
             t = gate(i, t)
         y = F.conv2d(t, w, b, padding=w.shape[-1] // 2)
+        if act and getattr(scheme, "hw_leaky", False):
+            # hardware order: the accumulator is saturated/rounded to 10 bit FIRST, then the integer leaky ReLU is applied (and rounded again)
+            y = scheme.q_act(y, ("out", i), is_head=False)
+            y = torch.where(y >= 0, y, y * slope)
+            return scheme.q_act(y, ("out", i), is_head=False)
         if act:
             y = torch.where(y >= 0, y, y * slope)
         stat(("out", i), y)

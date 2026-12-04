@@ -493,6 +493,8 @@ def main():
     ap.add_argument("--scheme", default="int:10:8:16")
     ap.add_argument("--scales", help="calibration json (delta_hw cache format); default: calibrate on MOT train frames")
     ap.add_argument("--head-range", type=float, default=16.0, help="minimum clipping range of the two head outputs (logits)")
+    ap.add_argument("--hw-leaky", type=int, default=1, help="1: model the hardware order (saturate to 10 bit, then integer leaky ReLU); 0: leaky first (old runs)")
+    ap.add_argument("--head-range-force", type=float, help="set the clipping range of both heads to exactly this value (e.g. 8 with --scheme int:10:8:10: logits beyond +-8 are saturated anyway)")
     ap.add_argument("--calib-frames", type=int, default=120)
     ap.add_argument("--min-height", type=float, default=24)
     ap.add_argument("--iters", type=int, default=6000); ap.add_argument("--batch", type=int, default=2); ap.add_argument("--accum", type=int, default=4)
@@ -544,6 +546,7 @@ def main():
         L["w"], L["b"] = L["w"].to(dev), L["b"].to(dev)
     scheme = QScheme(a.scheme)
     assert scheme.kind == "int"
+    scheme.hw_leaky = bool(a.hw_leaky)
 
     # ---- calibration (fixed activation scales)
     if ck and "scales" in ck:
@@ -562,6 +565,9 @@ def main():
         del imgs
     for i in P.HEAD_LAYERS:                      # logits of the heads must never clip (16 bit: step 16/32767 = 0.0005)
         scales[("out", i)] = max(scales[("out", i)], a.head_range)
+    if a.head_range_force:
+        for i in P.HEAD_LAYERS:
+            scales[("out", i)] = a.head_range_force
     scheme.act_scales = scales
     json.dump({"method": "percentile", "n": a.calib_frames, "scales": {f"{k[0]}:{k[1]}": v for k, v in scales.items()}},
               open(os.path.join(a.out, "calib_scales_person.json"), "w"), indent=1)
@@ -575,7 +581,7 @@ def main():
 
     def snapshot(extra=None):
         d = {"layers": [{"name": L["name"], "act": L["act"], "w": p[0].detach().cpu(), "b": p[1].detach().cpu()} for L, p in zip(layers, params)],
-             "anchors": anchors, "scales": scales, "scheme": a.scheme, "net": NET, "iter": it_done[0]}
+             "anchors": anchors, "scales": scales, "scheme": a.scheme, "hw_leaky": bool(a.hw_leaky), "net": NET, "iter": it_done[0]}
         d.update(extra or {})
         return d
     it_done = [step0]
