@@ -1,6 +1,6 @@
 # board_bringup — Vivado system, device-tree overlay and the Linux host program
 
-Step-by-step commands: **docs/03-fpga-build.md** (steps 4-5: block design and bitstream, Windows) and **docs/04-board.md** (load, run, power: KV260).
+Step-by-step commands: top-level **README**, Steps 12-13 (block design and bitstream, Windows) and Steps 15-19 (load, run, power: KV260).
 
 | file | what |
 |---|---|

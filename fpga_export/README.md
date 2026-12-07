@@ -1,6 +1,6 @@
 # fpga_export — trained network -> integer files for the accelerator, and the checks
 
-Step-by-step commands: **docs/02-train-and-export.md** (step 4, WSL) and **docs/03-fpga-build.md** (step 6, Windows C++ check).
+Step-by-step commands: top-level **README**, Step 8 (export, WSL) and Step 14 (C++ check, Windows).
 
 | file | what |
 |---|---|
@@ -25,4 +25,4 @@ Step-by-step commands: **docs/02-train-and-export.md** (step 4, WSL) and **docs/
 cd training
 python3 ../fpga_export/export_fpga.py --float-model yolov3_tiny_coco_01.h5 --size 1280 --height 736 --calib-dir <COCO val2017 images> --calib-images 200 --test-image <an image> --out-dir ../runs/fpga_blobs_coco
 ```
-then docs/03 step 6 and docs/04 with `-DHEAD_G=32` in the csim cflags and the host build.
+then Steps 14-18 of the top-level README with `-DHEAD_G=32` in the csim cflags and the host build.

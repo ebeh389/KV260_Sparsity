@@ -1,6 +1,6 @@
 # releases/v4 — ready-made results of the v4 build (Vitis HLS + Vivado 2025.2, 166.7 MHz)
 
-Built on Windows 11 with Vivado/Vitis HLS 2025.2, part `xck26-sfvc784-2LV-c`, from the sources in `../../hls_top` and `../../board_bringup/vivado/build_bd.tcl`. Use these files to skip docs/03 (steps 1-5).
+Built on Windows 11 with Vivado/Vitis HLS 2025.2, part `xck26-sfvc784-2LV-c`, from the sources in `../../hls_top` and `../../board_bringup/vivado/build_bd.tcl`. Use these files to skip Part C (Steps 10-13) of the top-level README.
 
 | file | what |
 |---|---|
@@ -17,4 +17,4 @@ Built on Windows 11 with Vivado/Vitis HLS 2025.2, part `xck26-sfvc784-2LV-c`, fr
 | `reports/power_routed.rpt` | Vivado power estimate (3.68 W on-chip, vectorless; the measured board power is in the top README: +0.65 W above idle) |
 | `MD5SUMS` | checksums of the large files |
 
-Load on the board: docs/04-board.md, steps 1-2. Expected clock: `sudo cat /sys/kernel/debug/clk/pl0_ref/clk_rate` = 166666665. Expected result with the person-only blobs: 264.7 ms, bit-identical; COCO blobs: 274.4 ms.
+Load on the board: top-level README, Steps 15-16. Expected clock: `sudo cat /sys/kernel/debug/clk/pl0_ref/clk_rate` = 166666665. Expected result with the person-only blobs: 264.7 ms, bit-identical; COCO blobs: 274.4 ms.

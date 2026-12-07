@@ -16,7 +16,7 @@ What it does
   * validation on a held-out sequence (AP50 of the quantised network), keeps the best checkpoint, final test on another
     sequence (dense and with the gate)
 
-Run it from the folder training/ of the repository (it holds yolov3_pytorch/ yolov3_tiny_coco_01.h5 ptq_coco.py eval_coco.py); the datasets are in ../data (see docs/02-train-and-export.md):
+Run it from the folder training/ of the repository (it holds yolov3_pytorch/ yolov3_tiny_coco_01.h5 ptq_coco.py eval_coco.py); the datasets are in ../data (see the README of the repository, Part B):
     python3 train_person.py --mot17 ../data/MOT17 --mot20 ../data/MOT20 --iters 6000 --out ../runs/person_run
 
 Quick test (a few minutes):  python3 train_person.py --iters 40 --batch 2 --accum 1 --val-every 20 --val-stride 40 \
