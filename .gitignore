@@ -1,0 +1,24 @@
+# data and results of runs (big, not versioned)
+data/*
+!data/README.md
+runs/*
+!runs/.gitkeep
+# python
+__pycache__/
+*.pyc
+.venv/
+# Vitis HLS / Vivado generated folders and logs (see docs/03-fpga-build.md)
+net_comp/
+net_real_comp/
+ip_yolo_net/
+yolo_bd_proj*/
+.Xil/
+vivado*.jou
+vivado*.log
+*.backup.jou
+*.backup.log
+hls_run_tcl*.log
+# csim outputs written into the blob folder
+**/head1.bin
+**/head2.bin
+fpga_export/selftest_blobs/

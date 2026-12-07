@@ -1,0 +1,45 @@
+{
+ "net_height": 736,
+ "net_width": 1280,
+ "classes": 1,
+ "values_per_anchor": 6,
+ "head1": {
+  "stride": 32,
+  "anchors_px": [
+   [
+    40.14324951171875,
+    98.69091796875
+   ],
+   [
+    49.333343505859375,
+    117.33334350585938
+   ],
+   [
+    70.0,
+    161.33334350585938
+   ]
+  ],
+  "scale": 0.03994119990050832,
+  "channels_padded": 24
+ },
+ "head2": {
+  "stride": 16,
+  "anchors_px": [
+   [
+    28.43475341796875,
+    40.145450592041016
+   ],
+   [
+    28.434783935546875,
+    66.90908813476562
+   ],
+   [
+    35.1253662109375,
+    79.45454406738281
+   ]
+  ],
+  "scale": 0.038706461215283615,
+  "channels_padded": 24
+ },
+ "layout": "channel = anchor*6 + [tx, ty, tw, th, objectness, class]; box: cx=(sigmoid(tx)+gx)*stride, w=exp(tw)*anchor_w; score=sigmoid(obj)*sigmoid(cls); logit = int16 * scale"
+}
