@@ -181,7 +181,16 @@ data/MOT17/train/MOT17-02-FRCNN/{img1/, gt/gt.txt, seqinfo.ini}     also -04, -0
 data/MOT20/train/MOT20-01/{img1/, gt/gt.txt, seqinfo.ini}           also -02, -03, -05
 ```
 Split used for the results: train MOT17-02, MOT17-04, MOT20-01, MOT20-02, MOT20-03; validation MOT17-09 (chooses `best.pt`); final test MOT20-05. Only the `train/` folders are used (the test splits have no public ground truth); the `-DPM`/`-SDP` copies are not used.
-Optional, only for `--coco-replay` in Step 7: from https://cocodataset.org/#download get `val2017.zip` and `annotations_trainval2017.zip`; put `val2017/` and `instances_val2017.json` into `data/coco/`, and make `data/coco/val500/` = any 500 images of `val2017` (never used for replay): `$ cd data/coco && mkdir val500 && ls val2017 | head -500 | xargs -I{} cp val2017/{} val500/`.
+**COCO person images (needed to reproduce the accuracy of the results; Step 7 uses them as replay).** Without them the network overfits the MOT sequences and its validation AP50 falls from about 60 to about 48 during training.
+```bash
+$ mkdir -p ~/kv260_person_fpga/data/coco && cd ~/kv260_person_fpga/data/coco
+$ wget http://images.cocodataset.org/zips/val2017.zip                                   # about 0.8 GB, 5000 images
+$ wget http://images.cocodataset.org/annotations/annotations_trainval2017.zip          # about 0.25 GB
+$ unzip -q val2017.zip && unzip -q annotations_trainval2017.zip annotations/instances_val2017.json
+$ mv annotations/instances_val2017.json . && rmdir annotations && rm *.zip
+$ mkdir val500 && ls val2017 | head -500 | xargs -I{} cp val2017/{} val500/            # these 500 images are never used for replay
+$ ls                                                                                      # instances_val2017.json  val2017  val500
+```
 
 ## Step 7 — Train the person-only network (WSL, about 1 h on an NVIDIA T400 4 GB)
 What it does: loads the COCO weights, folds batch-norm, replaces both detection heads by person-only heads (3 anchors x (4 box + objectness + class) = 18 channels, new k-means anchors), calibrates fixed activation scales on 120 MOT frames, then fine-tunes with the **hardware arithmetic in the loop** (`int:10:8:16`: 10-bit activations, 8-bit per-channel weights, 16-bit heads; saturate to 10 bit, then integer leaky ReLU with slope 205/2048 = `--hw-leaky 1`, the default). In the second half of the run half of the batches use a stale-activation gate (temporal sparsity); `--gate-prob 0` switches this off.
@@ -190,13 +199,14 @@ $ cd ~/kv260_person_fpga/training
 # 3-minute check that data and GPU work (the accuracy it prints is meaningless; only "no error" matters):
 $ python3 train_person.py --mot17 ../data/MOT17 --mot20 ../data/MOT20 --iters 40 --batch 2 --accum 1 \
       --val-every 20 --val-stride 40 --test-stride 400 --gate-frames 20 --out ../runs/train_test
-# real run: 6000 iterations (add --batch 1 --accum 8 if the GPU runs out of memory)
-$ python3 train_person.py --mot17 ../data/MOT17 --mot20 ../data/MOT20 --iters 6000 --gate-prob 0.5 \
+# real run: 6000 iterations, with COCO person replay (add --batch 1 --accum 8 if the GPU runs out of memory)
+$ python3 train_person.py --mot17 ../data/MOT17 --mot20 ../data/MOT20 --iters 6000 --coco-replay 0.15 --gate-prob 0.5 \
+      --coco-ann ../data/coco/instances_val2017.json --coco-images ../data/coco/val2017 --coco-exclude ../data/coco/val500 \
       --out ../runs/person_run 2>&1 | tee ../runs/person_run.log
 ```
-Optional COCO person replay (used for the shipped network): add `--coco-replay 0.15 --coco-ann ../data/coco/instances_val2017.json --coco-images ../data/coco/val2017 --coco-exclude ../data/coco/val500`.
+`--coco-replay 0.15` mixes 15 % COCO person images into every batch. **Do not leave it out:** with MOT data alone the validation AP50 peaks early (about 60 at iteration 500) and then falls to about 48, because the network overfits the training sequences. With replay the shipped network reached about 69-70.
 Output in `runs/person_run/`: `best.pt` (best validation AP50; this is what Step 8 uses), `last.pt`, `anchors.json`, `calib_scales_person.json`, `history.json`. The log ends with a table of dense and gated AP50/AP.
-Expected (shipped checkpoint): validation MOT17-09 AP50 about 69, test MOT20-05 AP50 about 44. GPU kernels are not bit-deterministic: repeated runs differ by about 1 AP50, and validation AP50 moves by about 2.5 between checkpoints.
+Expected (shipped checkpoint): validation MOT17-09 AP50 about 69, test MOT20-05 AP50 about 44. Watch the `[it N] val ...` lines: with replay the validation AP50 should rise to the high 60s and stay there, not fall. GPU kernels are not bit-deterministic: repeated runs differ by about 1 AP50, and validation AP50 moves by about 2.5 between checkpoints.
 `models/person_dense/best.pt` came from a first run in the older "leaky-before-saturate" order, fine-tuned for 2500 iterations in the hardware order. A fresh run with the current defaults gives a similar network, not a bit-identical one.
 If memory runs out: `--batch 1 --accum 8`; if data loading is the problem: `--workers 2`.
 
