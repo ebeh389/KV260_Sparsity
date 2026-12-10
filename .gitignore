@@ -22,3 +22,11 @@ hls_run_tcl*.log
 **/head1.bin
 **/head2.bin
 fpga_export/selftest_blobs/
+
+# kernel module build products
+board_bringup/kmod/*.ko
+board_bringup/kmod/*.o
+board_bringup/kmod/*.mod*
+board_bringup/kmod/modules.order
+board_bringup/kmod/Module.symvers
+board_bringup/kmod/.*.cmd

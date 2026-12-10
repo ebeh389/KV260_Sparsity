@@ -33,7 +33,7 @@ v4 bitstream, 166.7 MHz, person-only network, 1280x736:
 
 Time per layer on the board (ms): c0 31.5, c1 21.9, c2 17.9, c3 16.1, c4 15.4, c5 16.4, c6 65.3, c7 9.8, c8 16.4, head1 0.9, c10 1.1, c11 45.8, head2 1.4, pooling and up-sampling about 4.8.
 The same bitstream running the original 80-class COCO network takes 274.4 ms (+0.68 W, 185.7 mJ per frame). Temporal sparsity, estimated with `training/delta_person.py` (cost of change detection not included): at most about 1.2-1.3x on a static scene (MOT17-09), about 1.0x on a crowded one (MOT20-05).
-Not in this branch yet: the ARM int8 baseline, the sparse FPGA design, and the source of the kernel module (`board_bringup/kmod/`).
+Not in this branch yet: the ARM int8 baseline, the sparse FPGA design.
 
 ## What is in the repository
 
@@ -50,7 +50,7 @@ board_bringup/
   vivado/build_bd.tcl        block design (PS + yolo_net + AXI) and bitstream
   yolo_net_v4.dts            device-tree overlay (PL clock, AFI ports)
   host/                      Linux program `yolo_board` (latency, per-layer time, power, bit-exact check)
-  kmod/                      kernel module for the DMA buffer (source still to be added)
+  kmod/                      kernel module for the DMA buffer
 releases/v4/                 ready-made build: bitstream, HLS IP, .xsa, synthesis/timing/utilisation/power reports
 data/                        datasets go here (not in git): MOT17, MOT20
 runs/                        outputs of your own runs (not in git)
@@ -327,20 +327,39 @@ For your own build use `yolo_bd_proj_v4\yolo_net_v4.bit.bin` (Step 12) and your 
 board$ dtc -@ -I dts -O dtb -o ~/yolo_net_v4.dtbo ~/yolo_net_v4.dts            # once
 board$ sudo mkdir -p /lib/firmware/xilinx/yolo_net_v4                            # once
 board$ sudo cp ~/yolo_net_v4.bit.bin ~/yolo_net_v4.dtbo ~/shell.json /lib/firmware/xilinx/yolo_net_v4/    # once
+board$ sudo xmutil listapps                        # before: yolo_net_v4 is listed; the Active_slot column shows which app is loaded (-1 = none)
 board$ sudo xmutil unloadapp                       # unload the app that is loaded (the Kria default app)
 board$ sudo xmutil loadapp yolo_net_v4             # repeat after every reboot, together with the unloadapp line
+board$ sudo xmutil listapps                        # after: yolo_net_v4 must now show as the active app (slot 0)
 board$ sudo cat /sys/kernel/debug/clk/pl0_ref/clk_rate          # must print 166666665
 ```
 The folder name `yolo_net_v4` must match the name in the overlay's `firmware-name` and the `.bit.bin` file name. The overlay sets the PL clock (a 167 MHz request gives 166666665 Hz) and configures the AFI ports of the three HP masters.
 If `xmutil loadapp` fails: the folder name differs from the file names, or not all three files are in `/lib/firmware/xilinx/yolo_net_v4/`. If the clock is not 166666665: the overlay was not applied (the app is not loaded).
 
 ## Step 16 — Contiguous DMA buffer
-The accelerator reads and writes DDR by physical address, so the host needs a physically contiguous buffer. It is provided by a small kernel module, `fpga_dma_buf`, which creates `/dev/fpga_dma_buf` and `/sys/class/misc/fpga_dma_buf/{phys_addr,size}`. Load it once per boot:
-```bash
-board$ sudo insmod ~/kmod/fpga_dma_buf.ko buf_size_kb=131072        # 128 MB; the network needs about 50 MB
-board$ lsmod | grep fpga_dma_buf                                     # must list the module
+The accelerator reads and writes DDR by physical address, so the host needs a physically contiguous buffer. It is provided by a small kernel module, `fpga_dma_buf` (source: `board_bringup/kmod/`), which creates `/dev/fpga_dma_buf` and `/sys/class/misc/fpga_dma_buf/{phys_addr,size}`. You build it once on the board and load it once per boot.
+
+Copy the source to the board (Windows):
+```powershell
+PS> scp -r $REPO\board_bringup\kmod ubuntu@<ip>:~/kmod
 ```
-**The source of this module is not in the repository yet** (see `board_bringup/kmod/README.md`). You need the `~/kmod` folder from the author's board. To add it to the repository: `PS> scp -r ubuntu@<ip>:~/kmod/* $REPO\board_bringup\kmod\`.
+Build it on the board (needs the kernel headers of the running kernel and internet access for apt):
+```bash
+board$ sudo apt update && sudo apt install -y build-essential linux-headers-$(uname -r)
+board$ cd ~/kmod && make                                   # creates fpga_dma_buf.ko
+board$ ls -l fpga_dma_buf.ko
+```
+If apt cannot find `linux-headers-$(uname -r)`: list the available ones with `apt-cache search linux-headers | grep -i -E "xilinx|zynq|kria"`, install the one that matches `uname -r`, and run `make` again.
+
+Load it:
+```bash
+board$ grep -i cma /proc/meminfo                           # CmaTotal must be larger than the buffer (131072 kB)
+board$ sudo insmod ~/kmod/fpga_dma_buf.ko buf_size_kb=131072        # 128 MB; the network needs about 50 MB
+board$ lsmod | grep fpga_dma_buf                           # must list the module
+board$ dmesg | tail -2                                     # "fpga_dma_buf: 131072 KiB at physical 0x..."
+board$ cat /sys/class/misc/fpga_dma_buf/phys_addr /sys/class/misc/fpga_dma_buf/size ; ls -l /dev/fpga_dma_buf
+```
+The module is gone after a reboot: repeat the `insmod` line (the `.ko` stays). If `insmod` says `Cannot allocate memory`, CMA is too small: use `buf_size_kb=65536` (enough for this network) or send me `dmesg | tail` and `grep -i cma /proc/meminfo`.
 
 ## Step 17 — Build the host program and run the network
 ```bash
@@ -397,4 +416,4 @@ Anchors (k-means, IoU 0.832): stride 32: (40,99) (49,117) (70,161); stride 16: (
 * Tool versions: Vitis HLS and Vivado 2025.2, Ubuntu 20.04 on WSL2, Python 3.8+, Ubuntu image for the KV260, part `xck26-sfvc784-2LV-c`.
 * Accelerator history: v1 371 ms -> v2 340.6 ms -> v3 342.7 ms (no gain) -> **v4 274.4 ms** (COCO network) / **264.7 ms** (person-only heads, same bitstream). Details in `hls_top/README.md`.
 * The per-layer times used by the sparsity estimator (`training/delta_hw.py`, `V4_MS`) are these person-only board times.
-* Not in this branch yet: the ARM int8 baseline (ONNX Runtime / TFLite), the sparse FPGA design (change detection and tile skipping in HLS), the kernel-module source. Known small slack in timing (+0.019 / +0.010 ns).
+* Not in this branch yet: the ARM int8 baseline (ONNX Runtime / TFLite), the sparse FPGA design (change detection and tile skipping in HLS). Known small slack in timing (+0.019 / +0.010 ns).
