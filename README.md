@@ -356,7 +356,7 @@ Load it:
 board$ grep -i cma /proc/meminfo                           # CmaTotal must be larger than the buffer (131072 kB)
 board$ sudo insmod ~/kmod/fpga_dma_buf.ko buf_size_kb=131072        # 128 MB; the network needs about 50 MB
 board$ lsmod | grep fpga_dma_buf                           # must list the module
-board$ dmesg | tail -2                                     # "fpga_dma_buf: 131072 KiB at physical 0x..."
+board$ dmesg | tail -2                                     # "fpga_dma_buf: allocated 134217728 bytes at phys 0x..."
 board$ cat /sys/class/misc/fpga_dma_buf/phys_addr /sys/class/misc/fpga_dma_buf/size ; ls -l /dev/fpga_dma_buf
 ```
 The module is gone after a reboot: repeat the `insmod` line (the `.ko` stays). If `insmod` says `Cannot allocate memory`, CMA is too small: use `buf_size_kb=65536` (enough for this network) or send me `dmesg | tail` and `grep -i cma /proc/meminfo`.

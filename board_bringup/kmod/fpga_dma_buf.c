@@ -1,114 +1,154 @@
-// fpga_dma_buf.c - one physically contiguous DDR buffer for the KV260 accelerator.
+// fpga_dma_buf.c -- minimal, purpose-built kernel module providing one
+// physically-contiguous, DMA-able buffer to userspace.
 //
-// Creates   /dev/fpga_dma_buf                       (mmap it: the whole buffer, read/write)
-//           /sys/class/misc/fpga_dma_buf/phys_addr  ("0x<hex>\n", physical start address)
-//           /sys/class/misc/fpga_dma_buf/size       (bytes, decimal)
-// which is exactly what ../host/dma_buffer.c reads.
+// Deliberately narrow in scope (unlike zocl): allocates one CMA buffer
+// at load time via dma_alloc_coherent(), exposes its physical address
+// via a sysfs attribute, and supports mmap() for userspace read/write
+// access to the same memory. Userspace code (dma_buffer.c) is expected
+// to sub-allocate fixed offsets within this one buffer for its various
+// logical buffers (input/output/weights/etc.), the same pattern already
+// used against the raw CMA region before this module existed.
 //
-// The buffer comes from dma_alloc_coherent() (CMA), restricted to 32-bit physical
-// addresses because the accelerator's address registers are 32 bit. The CPU mapping is
-// non-cached, which is correct: the PL reaches DDR through the non-coherent HP ports.
-//
-// Load:  sudo insmod fpga_dma_buf.ko buf_size_kb=131072
+// Build: see accompanying Makefile.
+// Load:  sudo insmod fpga_dma_buf.ko [buf_size_kb=N]
+// Use:   cat /sys/devices/platform/fpga_dma_buf.0/phys_addr
+//        mmap() /dev/fpga_dma_buf
+
 #include <linux/module.h>
-#include <linux/init.h>
-#include <linux/fs.h>
-#include <linux/mm.h>
-#include <linux/miscdevice.h>
-#include <linux/device.h>
+#include <linux/platform_device.h>
 #include <linux/dma-mapping.h>
+#include <linux/miscdevice.h>
+#include <linux/mm.h>
+#include <linux/fs.h>
+#include <linux/device.h>
 
-static unsigned long buf_size_kb = 131072;           /* 128 MB; the network needs about 50 MB */
+#define DEVICE_NAME "fpga_dma_buf"
+
+static unsigned long buf_size_kb = 16384; // default 16 MB
 module_param(buf_size_kb, ulong, 0444);
-MODULE_PARM_DESC(buf_size_kb, "size of the contiguous buffer in KiB (default 131072)");
+MODULE_PARM_DESC(buf_size_kb, "Size of the allocated DMA buffer, in KB (default 16384 = 16MB)");
 
-static void       *cpu_addr;
-static dma_addr_t  dma_handle;
-static size_t      buf_size;
+static struct platform_device *pdev;
+static void *cpu_addr;
+static dma_addr_t dma_handle;
+static size_t buf_size;
 
-static int fdb_mmap(struct file *f, struct vm_area_struct *vma)
+// ---------------------------------------------------------------------
+// mmap: hand the same coherent buffer to userspace via the standard
+// dma_mmap_coherent() helper, which sets up page tables/cache
+// attributes correctly for this memory type.
+// ---------------------------------------------------------------------
+static int fpga_dma_buf_mmap(struct file *filp, struct vm_area_struct *vma)
 {
-	size_t len = vma->vm_end - vma->vm_start;
+    size_t requested_size = vma->vm_end - vma->vm_start;
 
-	if (vma->vm_pgoff != 0 || len > PAGE_ALIGN(buf_size))
-		return -EINVAL;
-	return dma_mmap_coherent((struct device *)f->private_data, vma, cpu_addr, dma_handle, len);
+    if (requested_size > buf_size) {
+        pr_err(DEVICE_NAME ": mmap request (%zu bytes) exceeds buffer size (%zu bytes)\n",
+               requested_size, buf_size);
+        return -EINVAL;
+    }
+
+    return dma_mmap_coherent(&pdev->dev, vma, cpu_addr, dma_handle, buf_size);
 }
 
-static struct miscdevice fdb_misc;
-
-static int fdb_open(struct inode *i, struct file *f)
-{
-	f->private_data = fdb_misc.this_device;
-	return 0;
-}
-
-static const struct file_operations fdb_fops = {
-	.owner = THIS_MODULE,
-	.open  = fdb_open,
-	.mmap  = fdb_mmap,
+static const struct file_operations fpga_dma_buf_fops = {
+    .owner = THIS_MODULE,
+    .mmap = fpga_dma_buf_mmap,
 };
 
-static ssize_t phys_addr_show(struct device *d, struct device_attribute *a, char *b)
+// ---------------------------------------------------------------------
+// sysfs: expose the physical address and size so userspace can read
+// them without needing any ioctl.
+// ---------------------------------------------------------------------
+static ssize_t phys_addr_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	return sprintf(b, "0x%llx\n", (unsigned long long)dma_handle);
-}
-static ssize_t size_show(struct device *d, struct device_attribute *a, char *b)
-{
-	return sprintf(b, "%zu\n", buf_size);
+    return scnprintf(buf, PAGE_SIZE, "0x%llx\n", (unsigned long long)dma_handle);
 }
 static DEVICE_ATTR_RO(phys_addr);
+
+static ssize_t size_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    return scnprintf(buf, PAGE_SIZE, "%zu\n", buf_size);
+}
 static DEVICE_ATTR_RO(size);
 
-static int __init fdb_init(void)
+static struct attribute *fpga_dma_buf_attrs[] = {
+    &dev_attr_phys_addr.attr,
+    &dev_attr_size.attr,
+    NULL,
+};
+ATTRIBUTE_GROUPS(fpga_dma_buf);
+
+static struct miscdevice fpga_dma_buf_miscdev = {
+    .minor = MISC_DYNAMIC_MINOR,
+    .name = DEVICE_NAME,
+    .fops = &fpga_dma_buf_fops,
+};
+
+// ---------------------------------------------------------------------
+// Module init/exit
+// ---------------------------------------------------------------------
+static int __init fpga_dma_buf_init(void)
 {
-	struct device *dev;
-	int ret;
+    int ret;
 
-	buf_size = (size_t)buf_size_kb * 1024;
-	fdb_misc.minor = MISC_DYNAMIC_MINOR;
-	fdb_misc.name  = "fpga_dma_buf";
-	fdb_misc.fops  = &fdb_fops;
-	ret = misc_register(&fdb_misc);
-	if (ret)
-		return ret;
+    buf_size = buf_size_kb * 1024;
 
-	dev = fdb_misc.this_device;
-	dev->coherent_dma_mask = DMA_BIT_MASK(32);       /* a misc device has no DMA mask yet */
-	dev->dma_mask = &dev->coherent_dma_mask;
+    // A plain virtual platform device, just to have a struct device to
+    // associate the DMA mask and allocation with -- not bound to any
+    // real hardware, since this module's only job is memory allocation.
+    pdev = platform_device_register_simple(DEVICE_NAME, -1, NULL, 0);
+    if (IS_ERR(pdev)) {
+        pr_err(DEVICE_NAME ": failed to register platform device\n");
+        return PTR_ERR(pdev);
+    }
 
-	cpu_addr = dma_alloc_coherent(dev, buf_size, &dma_handle, GFP_KERNEL);
-	if (!cpu_addr) {
-		pr_err("fpga_dma_buf: cannot allocate %zu KiB contiguous memory (CMA too small? try a smaller buf_size_kb)\n",
-		       buf_size / 1024);
-		misc_deregister(&fdb_misc);
-		return -ENOMEM;
-	}
-	memset(cpu_addr, 0, buf_size);
+    // 32-bit mask: matches our AXI DMA engines' configured address width.
+    ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
+    if (ret) {
+        pr_err(DEVICE_NAME ": dma_set_mask_and_coherent failed: %d\n", ret);
+        goto err_unregister_pdev;
+    }
 
-	ret = device_create_file(dev, &dev_attr_phys_addr);
-	if (!ret)
-		ret = device_create_file(dev, &dev_attr_size);
-	if (ret) {
-		dma_free_coherent(dev, buf_size, cpu_addr, dma_handle);
-		misc_deregister(&fdb_misc);
-		return ret;
-	}
-	pr_info("fpga_dma_buf: %zu KiB at physical 0x%llx\n", buf_size / 1024, (unsigned long long)dma_handle);
-	return 0;
+    cpu_addr = dma_alloc_coherent(&pdev->dev, buf_size, &dma_handle, GFP_KERNEL);
+    if (!cpu_addr) {
+        pr_err(DEVICE_NAME ": dma_alloc_coherent failed (size=%zu)\n", buf_size);
+        ret = -ENOMEM;
+        goto err_unregister_pdev;
+    }
+
+    fpga_dma_buf_miscdev.groups = fpga_dma_buf_groups;
+    ret = misc_register(&fpga_dma_buf_miscdev);
+    if (ret) {
+        pr_err(DEVICE_NAME ": misc_register failed: %d\n", ret);
+        goto err_free_dma;
+    }
+
+    pr_info(DEVICE_NAME ": allocated %zu bytes at phys 0x%llx (cpu_addr=%p)\n",
+            buf_size, (unsigned long long)dma_handle, cpu_addr);
+    pr_info(DEVICE_NAME ": ready -- /dev/%s for mmap, phys_addr in /sys/devices/platform/%s/phys_addr\n",
+            DEVICE_NAME, DEVICE_NAME);
+
+    return 0;
+
+err_free_dma:
+    dma_free_coherent(&pdev->dev, buf_size, cpu_addr, dma_handle);
+err_unregister_pdev:
+    platform_device_unregister(pdev);
+    return ret;
 }
 
-static void __exit fdb_exit(void)
+static void __exit fpga_dma_buf_exit(void)
 {
-	struct device *dev = fdb_misc.this_device;
-
-	device_remove_file(dev, &dev_attr_size);
-	device_remove_file(dev, &dev_attr_phys_addr);
-	dma_free_coherent(dev, buf_size, cpu_addr, dma_handle);
-	misc_deregister(&fdb_misc);
+    misc_deregister(&fpga_dma_buf_miscdev);
+    dma_free_coherent(&pdev->dev, buf_size, cpu_addr, dma_handle);
+    platform_device_unregister(pdev);
+    pr_info(DEVICE_NAME ": unloaded\n");
 }
 
-module_init(fdb_init);
-module_exit(fdb_exit);
+module_init(fpga_dma_buf_init);
+module_exit(fpga_dma_buf_exit);
+
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Contiguous 32-bit DMA buffer for the KV260 YOLO accelerator");
+MODULE_AUTHOR("Orchestrator project");
+MODULE_DESCRIPTION("Minimal CMA-backed DMA buffer allocator for userspace mmap access");
