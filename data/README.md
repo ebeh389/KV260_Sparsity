@@ -1,6 +1,6 @@
 # data/ — datasets (not stored in git)
 
-Only needed to **retrain** (README Step 7) or to **re-export / re-measure** the network (Steps 8-9).
+Only needed to **retrain** (README Step 7) or to **re-export / re-measure** the network (Step 8).
 Running the ready-made network on the board (Steps 15-19) needs no data.
 
 Expected layout (WSL, inside the cloned repo):

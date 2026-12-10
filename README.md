@@ -3,16 +3,16 @@
 Branch `dense_fpga`: the **dense** (no temporal skipping) FPGA implementation of a quantised YOLOv3-tiny for pedestrian detection, 1280x736 input, on the Kria KV260 (Zynq UltraScale+ XCK26).
 It is the reference ("baseline") for the temporal-sparsity design that builds on it. Quantisation: 10-bit activations, 8-bit per-channel weights, 10-bit head outputs in the hardware (16-bit in training), computed bit-exactly like the training model.
 
-This README is the complete guide: **Steps 1-20 take you from an empty PC to measured latency and power on the board.** Every step says where to run it, the exact commands, what you should see, and what to do if it fails.
+This README is the complete guide: **Steps 1-19 take you from an empty PC to measured latency and power on the board.** Every step says where to run it, the exact commands, what you should see, and what to do if it fails.
 
 ## Contents
 1. [Results](#results)
 2. [What is in the repository](#what-is-in-the-repository)
 3. [Choose your path](#choose-your-path)
 4. **Part A, one-time setup:** [Step 1 WSL2](#step-1--install-wsl2-with-ubuntu-2004-windows) · [2 clone](#step-2--clone-the-repository-wsl-and-windows) · [3 Python](#step-3--python-environment-wsl) · [4 Vitis/Vivado](#step-4--install-vitis-hls-and-vivado-windows-only-to-rebuild-the-hardware) · [5 board](#step-5--prepare-the-kv260-board)
-5. **Part B, the network (WSL):** [6 data](#step-6--download-the-datasets-wsl) · [7 train](#step-7--train-the-person-only-network-wsl) · [8 export](#step-8--export-the-network-to-integer-files-wsl) · [9 sparsity estimate](#step-9--temporal-sparsity-estimate-wsl-optional)
-6. **Part C, the hardware (Windows):** [10 csim + synthesis](#step-10--vitis-hls-csim-and-c-synthesis) · [11 IP export](#step-11--export-the-ip-with-place-and-route) · [12 Vivado](#step-12--vivado-block-design-implementation-bitstream) · [13 bootgen](#step-13--make-the-file-the-board-loads) · [14 C++ check](#step-14--check-the-real-network-in-c-before-the-board)
-7. **Part D, the board (KV260):** [15 copy](#step-15--copy-the-files-to-the-board) · [16 load](#step-16--load-the-accelerator) · [17 kernel module](#step-17--contiguous-dma-buffer) · [18 run](#step-18--build-the-host-program-and-run-the-network) · [19 power](#step-19--measure-power-and-energy) · [20 decode](#step-20--decode-the-detections-arm)
+5. **Part B, the network (WSL):** [6 data](#step-6--download-the-datasets-wsl) · [7 train](#step-7--train-the-person-only-network-wsl) · [8 export](#step-8--export-the-network-to-integer-files-wsl)
+6. **Part C, the hardware (Windows):** [9 csim + synthesis](#step-9--vitis-hls-csim-and-c-synthesis) · [10 IP export](#step-10--export-the-ip-with-place-and-route) · [11 Vivado](#step-11--vivado-block-design-implementation-bitstream) · [12 bootgen](#step-12--make-the-file-the-board-loads) · [13 C++ check](#step-13--check-the-real-network-in-c-before-the-board)
+7. **Part D, the board (KV260):** [14 copy](#step-14--copy-the-files-to-the-board) · [15 load](#step-15--load-the-accelerator) · [16 kernel module](#step-16--contiguous-dma-buffer) · [17 run](#step-17--build-the-host-program-and-run-the-network) · [18 power](#step-18--measure-power-and-energy) · [19 decode](#step-19--decode-the-detections-arm)
 8. [Troubleshooting](#troubleshooting) · [Notes](#notes)
 
 ---
@@ -63,26 +63,25 @@ MOT17 + MOT20 + COCO starting weights
    v
 best.pt
    |  Step 8   fpga_export/export_person.py        WSL2                 -> fpga_blobs/ (integer network + one test frame)
-   |  Step 9   training/delta_person.py            WSL2                 -> temporal-sparsity estimate (optional)
    v
 hls_top/*.cpp
-   |  Steps 10-11  Vitis HLS (csim, csynth, IP export)        Windows   -> export.zip
-   |  Step 12      Vivado (block design, implementation)      Windows   -> yolo_net.bit, reports
-   |  Step 13      bootgen                                    Windows   -> yolo_net_v4.bit.bin
-   |  Step 14      C++ model on the real blobs == Python model ("IDENTICAL")
+   |  Steps 9-10   Vitis HLS (csim, csynth, IP export)        Windows   -> export.zip
+   |  Step 11      Vivado (block design, implementation)      Windows   -> design_1_wrapper.bit -> yolo_net.bit, reports
+   |  Step 12      bootgen                                    Windows   -> yolo_net_v4.bit.bin
+   |  Step 13      C++ model on the real blobs == Python model ("IDENTICAL")
    v
-KV260: Steps 15-19  load bitstream (xmutil) -> kernel module -> yolo_board -> "RESULT OK (bit-identical)", ms, W, mJ
+KV260: Steps 14-18  load bitstream (xmutil) -> kernel module -> yolo_board -> "RESULT OK (bit-identical)", ms, W, mJ
 ```
 
 ## Choose your path
 
 | I want to... | do these steps | needs |
 |---|---|---|
-| run the network on the board with the ready-made files | 5, then 15-20 (use `releases/v4/` and `models/person_dense/fpga_blobs/`) | KV260, a PC with ssh/scp |
+| run the network on the board with the ready-made files | 5, then 14-19 (use `releases/v4/` and `models/person_dense/fpga_blobs/`) | KV260, a PC with ssh/scp |
 | reproduce the board files from `best.pt`, check accuracy | 1-3, 6 (only MOT17-09 is needed), 8 | WSL2 |
 | retrain the network | 1-3, 6, 7, 8 | WSL2, NVIDIA GPU (4 GB), MOT17 + MOT20 (about 10 GB) |
-| rebuild the hardware | 4, 10-14, then 15-20 | Windows, Vitis HLS + Vivado 2025.2 |
-| everything from scratch | 1 to 20 in order | all of the above |
+| rebuild the hardware | 4, 9-13, then 14-19 | Windows, Vitis HLS + Vivado 2025.2 |
+| everything from scratch | 1 to 19 in order | all of the above |
 
 Conventions: `PS>` = Windows PowerShell, `$` = bash inside WSL, `board$` = shell on the KV260 (over ssh). `<ip>` = the board's IP address.
 
@@ -118,7 +117,7 @@ PS> cd C:\code
 PS> git clone -b dense_fpga https://github.com/ebeh389/KV260_Sparsity.git kv260_person_fpga
 PS> $REPO = "C:\code\kv260_person_fpga"        # used in the commands below; set it again in every new PowerShell window
 ```
-If you keep the repository somewhere else, put that folder in `$REPO`. The two copies are independent; Step 14 shows how to move files from WSL to Windows.
+If you keep the repository somewhere else, put that folder in `$REPO`. The two copies are independent; Step 13 shows how to move files from WSL to Windows.
 
 ## Step 3 — Python environment (WSL)
 ```bash
@@ -155,7 +154,7 @@ All three must answer. If `settings64.bat` does not carry over to PowerShell, us
 board$ sudo apt update && sudo apt install -y gcc g++ make device-tree-compiler linux-headers-$(uname -r)
 board$ sudo xmutil listapps          # lists the Kria apps; if this runs the board is ready
 ```
-5. Power is measured with the on-board INA260 sensor (no extra hardware): `board$ grep . /sys/class/hwmon/*/name` shows `ina260_u14`; the folder it is in (for example `/sys/class/hwmon/hwmon2`) is used in Step 19.
+5. Power is measured with the on-board INA260 sensor (no extra hardware): `board$ grep . /sys/class/hwmon/*/name` shows `ina260_u14`; the folder it is in (for example `/sys/class/hwmon/hwmon2`) is used in Step 18.
 
 ---
 
@@ -166,7 +165,7 @@ All commands run in WSL in the virtual environment (`source ~/venv/bin/activate`
 **The trained network of the results is already in the repository** (`models/person_dense/best.pt` and its board files in `models/person_dense/fpga_blobs/`). You can skip Steps 7 and 9, or go straight to Part D.
 
 ## Step 6 — Download the datasets (WSL)
-Needed for Steps 7-9 (about 10 GB). Step 8 alone needs only MOT17-09.
+Needed for Steps 7-8 (about 10 GB). Step 8 alone needs only MOT17-09.
 ```bash
 $ cd ~/kv260_person_fpga/data
 $ wget https://motchallenge.net/data/MOT17.zip           # about 5 GB; or download in the browser from https://motchallenge.net/data/MOT17/
@@ -229,19 +228,7 @@ $ for f in weights.bin bias.bin mult.bin; do cmp runs/fpga_blobs_person/$f model
 Head layout: 18 channels per head padded to 24 (`HEAD_G = 3` in `hls_top/net_def.h`); the accelerator reads the group count from its descriptors, so the same bitstream also runs the 80-class COCO network (`HEAD_G = 32`).
 If it stops with `KeyError: 'ws'`, an old `fpga_quant.py` is on the Python path; use the one in `fpga_export/`.
 
-## Step 9 — Temporal-sparsity estimate (WSL, optional)
-Runs the dense network and several gate settings on the **same consecutive frames** and prints the AP50 change, the share of MACs skipped, and an estimated latency (per-layer board times of the v4 bitstream times the share of tiles still executed; the cost of change detection is **not** included). It is an estimate, not a board measurement.
-```bash
-$ cd ~/kv260_person_fpga/training
-$ python3 delta_person.py --ckpt ../models/person_dense/best.pt --mot17 ../data/MOT17 --mot20 ../data/MOT20 \
-      --seqs MOT17-09-FRCNN --max-frames 300 --thresholds 16,32,64 --tiles r16+e,r16+e:k4 2>&1 | tee ../runs/delta_09.log
-$ python3 delta_person.py --ckpt ../models/person_dense/best.pt --mot17 ../data/MOT17 --mot20 ../data/MOT20 \
-      --seqs MOT20-05 --max-frames 300 --thresholds 16,32,64 --tiles r16+e,r16+e:k4 2>&1 | tee ../runs/delta_05.log
-```
-One sequence per call. Thresholds are in quantisation steps (LSB) of each layer's input; `r16` = 16x16-pixel blocks, `+e` = executed in the engine's real tiles, `:k4` = a block counts as changed only if at least 4 pixels changed; the dense frame is refreshed every 30 frames.
-Result for the shipped checkpoint: dense 264.7 ms; at most about 1.2-1.3x on MOT17-09 (static camera) with an AP50 loss of 1-1.5, about 1.0x on crowded MOT20-05.
-
-Other scripts in `training/` (not needed for the person-only flow): `ptq_coco.py` (accuracy of number formats on the original COCO model), `eval_coco.py` (COCO AP, decode/NMS helpers used by the others), `delta_hw.py` (the gate and sparsity-measurement library; also runs the COCO-weight model), `delta_mot17.py` (older version).
+Other scripts in `training/` (not needed for the person-only flow): `delta_person.py` (estimate of the temporal-sparsity gain on consecutive frames; not a board measurement), `ptq_coco.py` (accuracy of number formats on the original COCO model), `eval_coco.py` (COCO AP, decode/NMS helpers used by the others), `delta_hw.py` (the gate and sparsity-measurement library; also runs the COCO-weight model), `delta_mot17.py` (older version).
 
 ---
 
@@ -253,13 +240,13 @@ What is built: one HLS component `yolo_net` that reads a table of 16 descriptors
 
 | step | tool | time | result |
 |---|---|---|---|
-| 10 csim with random weights + C synthesis | Vitis HLS | 15-30 min | csynth report |
-| 11 IP export with place and route | Vitis HLS + Vivado | 30-60 min | `export.zip` |
-| 12 block design, implementation, bitstream | Vivado | 30-60 min | `yolo_net.bit`, `.xsa`, reports |
-| 13 loadable file | bootgen | seconds | `yolo_net_v4.bit.bin` |
-| 14 csim on the real network | Vitis HLS | about 30 min | `IDENTICAL` |
+| 9 csim with random weights + C synthesis | Vitis HLS | 15-30 min | csynth report |
+| 10 IP export with place and route | Vitis HLS + Vivado | 30-60 min | `export.zip` |
+| 11 block design, implementation, bitstream | Vivado | 30-60 min | `design_1_wrapper.bit` (-> `yolo_net.bit`), `.xsa`, reports |
+| 12 loadable file | bootgen | seconds | `yolo_net_v4.bit.bin` |
+| 13 csim on the real network | Vitis HLS | about 30 min | `IDENTICAL` |
 
-## Step 10 — Vitis HLS csim and C synthesis
+## Step 9 — Vitis HLS csim and C synthesis
 ```powershell
 PS> cd $REPO\hls_top
 PS> vitis-run --mode hls --tcl run_net.tcl
@@ -267,13 +254,13 @@ PS> vitis-run --mode hls --tcl run_net.tcl
 `run_net.tcl` creates the component `net_comp`, runs the C simulation (64x96 input, random weights, every layer compared with an integer reference) and the C synthesis with a 5.6 ns target (166.7 MHz system clock).
 Expected: csim without errors; estimated clock 5.08 ns; HLS estimate about 948 DSP, 48 URAM, 91 BRAM_18K (v4 report: `releases/v4/reports/hls_csynth_yolo_net.rpt`; the report is in `net_comp\hls\syn\report\yolo_net_csynth.rpt`). There is no cosim: the two AXI masters alias the same DDR, which the cosim wrapper cannot model.
 
-## Step 11 — Export the IP with place and route
+## Step 10 — Export the IP with place and route
 ```powershell
 PS> vitis-run --mode hls --tcl run_impl_net.tcl
 PS> dir net_comp\hls\impl\export.zip           # about 1.5 MB
 ```
 
-## Step 12 — Vivado block design, implementation, bitstream
+## Step 11 — Vivado block design, implementation, bitstream
 ```powershell
 PS> cd $REPO
 PS> mkdir ip_yolo_net
@@ -281,7 +268,10 @@ PS> Expand-Archive hls_top\net_comp\hls\impl\export.zip -DestinationPath ip_yolo
 PS> vivado -mode batch -source board_bringup\vivado\build_bd.tcl -tclargs $REPO\ip_yolo_net $REPO\yolo_bd_proj_v4
 ```
 `build_bd.tcl` creates: the Zynq UltraScale+ PS with PL clock `pl_clk0` = 166.667 MHz (IOPLL 1000 MHz / 6); `yolo_net` with control registers at `0xA0000000` (64 KB); SmartConnects from the three data ports to the PS HP ports (gmem0 feature-map reads -> HP0; gmem1 weights/bias/multipliers and gmem3 descriptor table -> HP1; gmem2 writes -> HP2); then synthesis, implementation and the bitstream.
-Outputs in `yolo_bd_proj_v4\`: `yolo_net.bit`, `yolo_bd.xsa`, `timing_summary.rpt`, `utilization.rpt`.
+Outputs in `yolo_bd_proj_v4\`: `yolo_bd.xsa`, `timing_summary.rpt`, `utilization.rpt` and the bitstream. Vivado writes the bitstream to `yolo_bd_proj_v4\yolo_bd.runs\impl_1\design_1_wrapper.bit` (7.8 MB); the script then copies it to `yolo_bd_proj_v4\yolo_net.bit`. If that copy is missing, make it yourself (the next step needs this exact name):
+```powershell
+PS> Copy-Item $REPO\yolo_bd_proj_v4\yolo_bd.runs\impl_1\design_1_wrapper.bit $REPO\yolo_bd_proj_v4\yolo_net.bit
+```
 
 **Check the timing before you continue:**
 ```powershell
@@ -290,15 +280,16 @@ PS> Select-String -Path $REPO\yolo_bd_proj_v4\timing_summary.rpt -Pattern "const
 You must see `All user specified timing constraints are met.` v4: WNS +0.019 ns, WHS +0.010 ns; 45 079 LUT, 52 183 FF, 994 DSP, 48 URAM, 16 BRAM tiles. The slack is tiny, so a different tool version or a small source change can fail timing. If it does, lower the clock (`CONFIG.PSU__CRL_APB__PL0_REF_CTRL__FREQMHZ` in `board_bringup\vivado\build_bd.tcl` and `assigned-clock-rates` in `board_bringup\yolo_net_v4.dts`, in Hz) and rebuild.
 If Vivado prints "KV260 board files not found": install them (Step 4, item 2).
 
-## Step 13 — Make the file the board loads
+## Step 12 — Make the file the board loads
 ```powershell
 PS> cd $REPO\yolo_bd_proj_v4
+PS> dir yolo_net.bit                                          # must exist (see the previous step); otherwise bootgen says "Cannot read file - yolo_net.bit"
 PS> Copy-Item $REPO\releases\v4\yolo.bif .                  # its one line is:  all:{ yolo_net.bit }
 PS> bootgen -arch zynqmp -image yolo.bif -w -o yolo_net_v4.bit.bin
 ```
-The device-tree overlay (`board_bringup\yolo_net_v4.dts`) is compiled on the board in Step 16; `releases\v4\shell.json` is the Kria app descriptor (the same for every app). Your `yolo_net_v4.bit.bin` should behave like the ready-made `releases\v4\yolo_net_v4.bit.bin`.
+The device-tree overlay (`board_bringup\yolo_net_v4.dts`) is compiled on the board in Step 15; `releases\v4\shell.json` is the Kria app descriptor (the same for every app). Your `yolo_net_v4.bit.bin` should behave like the ready-made `releases\v4\yolo_net_v4.bit.bin`.
 
-## Step 14 — Check the real network in C++ before the board
+## Step 13 — Check the real network in C++ before the board
 The C++ model of the accelerator (the HLS code itself, run on the PC) must reproduce the Python integer model **bit for bit** on the real blobs. This catches export and descriptor errors in minutes instead of on the board.
 Copy the blobs to Windows. Use the shipped ones, or your own from Step 8 (from WSL: `$ cp -r ~/kv260_person_fpga/runs/fpga_blobs_person /mnt/c/code/blobs_csim`):
 ```powershell
@@ -322,16 +313,16 @@ If csim stops with `'yolo_net.h' file not found`, the `hls_top` folder next to `
 
 # Part D — The board (KV260)
 
-## Step 15 — Copy the files to the board
+## Step 14 — Copy the files to the board
 ```powershell
 PS> cd $REPO
 PS> scp releases\v4\yolo_net_v4.bit.bin releases\v4\shell.json board_bringup\yolo_net_v4.dts ubuntu@<ip>:~/
 PS> scp -r models\person_dense\fpga_blobs ubuntu@<ip>:~/fpga_blobs_person
 PS> scp -r board_bringup\host ubuntu@<ip>:~/host
 ```
-For your own build use `yolo_bd_proj_v4\yolo_net_v4.bit.bin` (Step 13) and your own blobs (Step 8). The blob folder holds the network (`weights.bin`, `bias.bin`, `mult.bin`), one test frame (`input.bin`) and the expected result (`head1_expected.bin`, `head2_expected.bin`).
+For your own build use `yolo_bd_proj_v4\yolo_net_v4.bit.bin` (Step 12) and your own blobs (Step 8). The blob folder holds the network (`weights.bin`, `bias.bin`, `mult.bin`), one test frame (`input.bin`) and the expected result (`head1_expected.bin`, `head2_expected.bin`).
 
-## Step 16 — Load the accelerator
+## Step 15 — Load the accelerator
 ```bash
 board$ dtc -@ -I dts -O dtb -o ~/yolo_net_v4.dtbo ~/yolo_net_v4.dts            # once
 board$ sudo mkdir -p /lib/firmware/xilinx/yolo_net_v4                            # once
@@ -343,7 +334,7 @@ board$ sudo cat /sys/kernel/debug/clk/pl0_ref/clk_rate          # must print 166
 The folder name `yolo_net_v4` must match the name in the overlay's `firmware-name` and the `.bit.bin` file name. The overlay sets the PL clock (a 167 MHz request gives 166666665 Hz) and configures the AFI ports of the three HP masters.
 If `xmutil loadapp` fails: the folder name differs from the file names, or not all three files are in `/lib/firmware/xilinx/yolo_net_v4/`. If the clock is not 166666665: the overlay was not applied (the app is not loaded).
 
-## Step 17 — Contiguous DMA buffer
+## Step 16 — Contiguous DMA buffer
 The accelerator reads and writes DDR by physical address, so the host needs a physically contiguous buffer. It is provided by a small kernel module, `fpga_dma_buf`, which creates `/dev/fpga_dma_buf` and `/sys/class/misc/fpga_dma_buf/{phys_addr,size}`. Load it once per boot:
 ```bash
 board$ sudo insmod ~/kmod/fpga_dma_buf.ko buf_size_kb=131072        # 128 MB; the network needs about 50 MB
@@ -351,7 +342,7 @@ board$ lsmod | grep fpga_dma_buf                                     # must list
 ```
 **The source of this module is not in the repository yet** (see `board_bringup/kmod/README.md`). You need the `~/kmod` folder from the author's board. To add it to the repository: `PS> scp -r ubuntu@<ip>:~/kmod/* $REPO\board_bringup\kmod\`.
 
-## Step 18 — Build the host program and run the network
+## Step 17 — Build the host program and run the network
 ```bash
 board$ cd ~/host
 board$ gcc -c reg_access.c dma_buffer.c && g++ -O2 -std=c++14 yolo_board.cpp reg_access.o dma_buffer.o -lpthread -o yolo_board
@@ -366,9 +357,9 @@ RESULT OK (bit-identical)
 latency over 20 runs: min 264.71 ms, median 264.71 ms ...
 per-operation time (ms): c0 31.47, c1 21.88, c2 17.94, c3 16.14, c4 15.40, pool2 1.53, c5 16.37, pool1 2.28, c6 65.25, c7 9.77, c8 16.37, head1 0.92, c10 1.15, up2 1.01, c11 45.79, head2 1.44
 ```
-If it prints `TIMEOUT`: no bitstream is loaded, there is no clock (Step 16), or the control address differs (the design uses `0xA0000000`; override with `--ctrl <hex>`). If `dma_buffer_init: fopen phys_addr` fails: the kernel module is not loaded (Step 17). If the run finishes but values differ: note which head and how many values, and check that `HEAD_G` in `host/net_def.h` is 3 for the person-only blobs (the 80-class COCO blobs need `-DHEAD_G=32`).
+If it prints `TIMEOUT`: no bitstream is loaded, there is no clock (Step 15), or the control address differs (the design uses `0xA0000000`; override with `--ctrl <hex>`). If `dma_buffer_init: fopen phys_addr` fails: the kernel module is not loaded (Step 16). If the run finishes but values differ: note which head and how many values, and check that `HEAD_G` in `host/net_def.h` is 3 for the person-only blobs (the 80-class COCO blobs need `-DHEAD_G=32`).
 
-## Step 19 — Measure power and energy
+## Step 18 — Measure power and energy
 ```bash
 board$ grep . /sys/class/hwmon/*/name                 # find the folder whose name is ina260_u14 (here hwmon2)
 board$ sudo ./yolo_board ~/fpga_blobs_person --seconds 30 --power /sys/class/hwmon/hwmon2/power1_input
@@ -380,7 +371,7 @@ board power: idle 3.50 W, running 4.15 W, difference 0.65 W -> 173.2 mJ per fram
 ```
 Use the "above idle" values when you compare with another platform, and the same sensor and method on both sides.
 
-## Step 20 — Decode the detections (Arm)
+## Step 19 — Decode the detections (Arm)
 `person_decode.json` / `person_decode.h` (in the blob folder) hold the anchors, strides and head scales. For each of the two heads (stride 32 with 23x40 cells, stride 16 with 46x80 cells), 3 anchors with 6 values each:
 `cx = (sigmoid(tx) + gx) * stride`, `cy = (sigmoid(ty) + gy) * stride`, `w = exp(tw) * anchor_w`, `h = exp(th) * anchor_h`, `score = sigmoid(obj) * sigmoid(cls)`, then non-maximum suppression.
 Anchors (k-means, IoU 0.832): stride 32: (40,99) (49,117) (70,161); stride 16: (28,40) (28,67) (35,79). The head values are integers; the scales to convert them are in `person_decode.json`. Frames are 1280x736 letterboxed. The decode and NMS time at 1280x736 must be added to the FPGA latency when comparing platforms.
@@ -396,8 +387,8 @@ Anchors (k-means, IoU 0.832): stride 32: (40,99) (49,117) (70,161); stride 16: (
 | `KeyError: 'ws'` in `export_person.py` | an old `fpga_quant.py` is on the path; use the one in `fpga_export/` |
 | csim: `'yolo_net.h' file not found` | `hls_top` next to `fpga_export` is missing or incomplete |
 | Vivado: PS preset missing / board part warning | Kria KV260 board files not installed (Step 4) |
-| WNS < 0 in `timing_summary.rpt` | v4 has only +0.019 ns of slack; lower the clock (Step 12) |
-| `dma_buffer_init: fopen phys_addr` | `fpga_dma_buf.ko` not loaded (Step 17) |
+| WNS < 0 in `timing_summary.rpt` | v4 has only +0.019 ns of slack; lower the clock (Step 11) |
+| `dma_buffer_init: fopen phys_addr` | `fpga_dma_buf.ko` not loaded (Step 16) |
 | `TIMEOUT` right after start | bitstream not loaded (`sudo xmutil listapps`, `sudo xmutil loadapp yolo_net_v4`), or the clock is not 166666665 |
 | hardware AP50 about 4 lower than the training model | the model was trained with leaky-before-saturate; train with `--hw-leaky 1` (the default) |
 | GitHub: `Repository not found` on push | repo name wrong, or Git signed in with another account; remove the `git:https://github.com` entry in Windows Credential Manager and push again |

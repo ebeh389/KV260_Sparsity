@@ -70,5 +70,6 @@ open_run impl_1
 report_timing_summary -file $proj_dir/timing_summary.rpt
 report_utilization -file $proj_dir/utilization.rpt
 write_hw_platform -fixed -include_bit -force $proj_dir/yolo_bd.xsa
-file copy -force [glob $proj_dir/yolo_bd.runs/impl_1/*.bit] $proj_dir/yolo_net.bit
+set bitf [lindex [glob -nocomplain [file normalize $proj_dir]/yolo_bd.runs/impl_1/*.bit] 0]
+if {$bitf eq ""} {puts "ERROR: no .bit in yolo_bd.runs/impl_1"} else {file copy -force $bitf [file normalize $proj_dir]/yolo_net.bit}
 puts "done: $proj_dir/yolo_net.bit  (check timing_summary.rpt: WNS must be >= 0)"
