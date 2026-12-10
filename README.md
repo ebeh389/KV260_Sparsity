@@ -3,7 +3,7 @@
 Branch `dense_fpga`: the **dense** (no temporal skipping) FPGA implementation of a quantised YOLOv3-tiny for pedestrian detection, 1280x736 input, on the Kria KV260 (Zynq UltraScale+ XCK26).
 It is the reference ("baseline") for the temporal-sparsity design that builds on it. Quantisation: 10-bit activations, 8-bit per-channel weights, 10-bit head outputs in the hardware (16-bit in training), computed bit-exactly like the training model.
 
-This README is the complete guide: **Steps 1-19 take you from an empty PC to measured latency and power on the board.** Every step says where to run it, the exact commands, what you should see, and what to do if it fails.
+This README is the complete guide: **Steps 1-19 take you from an empty PC to measured latency and power on the board; Step 20 adds detections on a video sequence with accuracy and latency per frame.** Every step says where to run it, the exact commands, what you should see, and what to do if it fails.
 
 ## Contents
 1. [Results](#results)
@@ -12,7 +12,7 @@ This README is the complete guide: **Steps 1-19 take you from an empty PC to mea
 4. **Part A, one-time setup:** [Step 1 WSL2](#step-1--install-wsl2-with-ubuntu-2004-windows) · [2 clone](#step-2--clone-the-repository-wsl-and-windows) · [3 Python](#step-3--python-environment-wsl) · [4 Vitis/Vivado](#step-4--install-vitis-hls-and-vivado-windows-only-to-rebuild-the-hardware) · [5 board](#step-5--prepare-the-kv260-board)
 5. **Part B, the network (WSL):** [6 data](#step-6--download-the-datasets-wsl) · [7 train](#step-7--train-the-person-only-network-wsl) · [8 export](#step-8--export-the-network-to-integer-files-wsl)
 6. **Part C, the hardware (Windows):** [9 csim + synthesis](#step-9--vitis-hls-csim-and-c-synthesis) · [10 IP export](#step-10--export-the-ip-with-place-and-route) · [11 Vivado](#step-11--vivado-block-design-implementation-bitstream) · [12 bootgen](#step-12--make-the-file-the-board-loads) · [13 C++ check](#step-13--check-the-real-network-in-c-before-the-board)
-7. **Part D, the board (KV260):** [14 copy](#step-14--copy-the-files-to-the-board) · [15 load](#step-15--load-the-accelerator) · [16 kernel module](#step-16--contiguous-dma-buffer) · [17 run](#step-17--build-the-host-program-and-run-the-network) · [18 power](#step-18--measure-power-and-energy) · [19 decode](#step-19--decode-the-detections-arm)
+7. **Part D, the board (KV260):** [14 copy](#step-14--copy-the-files-to-the-board) · [15 load](#step-15--load-the-accelerator) · [16 kernel module](#step-16--contiguous-dma-buffer) · [17 run](#step-17--build-the-host-program-and-run-the-network) · [18 power](#step-18--measure-power-and-energy) · [19 decode](#step-19--decode-the-detections-arm) · [20 video demo](#step-20--detect-people-in-a-video-sequence-accuracy-and-latency-per-frame)
 8. [Troubleshooting](#troubleshooting) · [Notes](#notes)
 
 ---
@@ -49,8 +49,9 @@ hls_top/                     Vitis HLS source of the accelerator `yolo_net` (v4)
 board_bringup/
   vivado/build_bd.tcl        block design (PS + yolo_net + AXI) and bitstream
   yolo_net_v4.dts            device-tree overlay (PL clock, AFI ports)
-  host/                      Linux program `yolo_board` (latency, per-layer time, power, bit-exact check)
+  host/                      Linux program `yolo_board` (latency, per-layer time, power, bit-exact check, detection of frame sequences); decode_person.h = decode + NMS
   kmod/                      kernel module for the DMA buffer
+demo/                        video demo: frames for the board (prep_frames.py), accuracy/latency/video (eval_video.py), decode test
 releases/v4/                 ready-made build: bitstream, HLS IP, .xsa, synthesis/timing/utilisation/power reports
 data/                        datasets go here (not in git): MOT17, MOT20
 runs/                        outputs of your own runs (not in git)
@@ -70,7 +71,7 @@ hls_top/*.cpp
    |  Step 12      bootgen                                    Windows   -> yolo_net_v4.bit.bin
    |  Step 13      C++ model on the real blobs == Python model ("IDENTICAL")
    v
-KV260: Steps 14-18  load bitstream (xmutil) -> kernel module -> yolo_board -> "RESULT OK (bit-identical)", ms, W, mJ
+KV260: Steps 14-18, 20  load bitstream (xmutil) -> kernel module -> yolo_board -> "RESULT OK (bit-identical)", ms, W, mJ
 ```
 
 ## Choose your path
@@ -81,7 +82,8 @@ KV260: Steps 14-18  load bitstream (xmutil) -> kernel module -> yolo_board -> "R
 | reproduce the board files from `best.pt`, check accuracy | 1-3, 6 (only MOT17-09 is needed), 8 | WSL2 |
 | retrain the network | 1-3, 6, 7, 8 | WSL2, NVIDIA GPU (4 GB), MOT17 + MOT20 (about 10 GB) |
 | rebuild the hardware | 4, 9-13, then 14-19 | Windows, Vitis HLS + Vivado 2025.2 |
-| everything from scratch | 1 to 19 in order | all of the above |
+| see detections and per-frame accuracy/latency on a real sequence | 6, 8, then 14-17 and 20 | WSL2 + KV260 |
+| everything from scratch | 1 to 20 in order | all of the above |
 
 Conventions: `PS>` = Windows PowerShell, `$` = bash inside WSL, `board$` = shell on the KV260 (over ssh). `<ip>` = the board's IP address.
 
@@ -394,6 +396,37 @@ Use the "above idle" values when you compare with another platform, and the same
 `person_decode.json` / `person_decode.h` (in the blob folder) hold the anchors, strides and head scales. For each of the two heads (stride 32 with 23x40 cells, stride 16 with 46x80 cells), 3 anchors with 6 values each:
 `cx = (sigmoid(tx) + gx) * stride`, `cy = (sigmoid(ty) + gy) * stride`, `w = exp(tw) * anchor_w`, `h = exp(th) * anchor_h`, `score = sigmoid(obj) * sigmoid(cls)`, then non-maximum suppression.
 Anchors (k-means, IoU 0.832): stride 32: (40,99) (49,117) (70,161); stride 16: (28,40) (28,67) (35,79). The head values are integers; the scales to convert them are in `person_decode.json`. Frames are 1280x736 letterboxed. The decode and NMS time at 1280x736 must be added to the FPGA latency when comparing platforms.
+
+## Step 20 — Detect people in a video sequence: accuracy and latency per frame
+Runs the real bitstream on frames of a MOT sequence, decodes and NMS-filters the result on the Arm cores (`host/decode_person.h`, same arithmetic as the training code), and scores it. You get detections, AP50/AP, TP/FP/FN and F1 per frame, latency per frame and an annotated video. Use MOT17-09-FRCNN (validation: not trained on, but used to pick `best.pt`) and MOT20-05 (test: never used in training), and report MOT20-05 as the unbiased number. Needs the datasets of Step 6 for these two sequences. 200 frames take 0.6 GB per sequence and about 1 minute on the board.
+
+**1. Prepare the frames (WSL).** Letterboxes the frames to 1280x736 as in training and writes everything the board needs:
+```bash
+$ source ~/venv/bin/activate; cd ~/kv260_person_fpga     # the environment of Step 3 and the repository (adjust the path)
+$ python3 demo/prep_frames.py --seq MOT17-09-FRCNN --mot17 data/MOT17 --out demo_run/MOT17-09 --count 200
+$ python3 demo/prep_frames.py --seq MOT20-05 --mot20 data/MOT20 --out demo_run/MOT20-05 --count 200
+```
+`--count 0` takes the whole sequence, `--start N` the first frame, `--step N` every N-th frame.
+
+**2. Copy to the board and run (Steps 14-16 done, accelerator loaded).**
+```bash
+$ scp -r demo_run/MOT17-09 demo_run/MOT20-05 ubuntu@<ip>:~/
+board$ cd ~/host && gcc -c reg_access.c dma_buffer.c && g++ -O2 -std=c++14 yolo_board.cpp reg_access.o dma_buffer.o -lpthread -o yolo_board
+board$ mkdir -p ~/out_MOT17-09 ~/out_MOT20-05
+board$ sudo ./yolo_board ~/fpga_blobs_person --frames ~/MOT17-09 --out ~/out_MOT17-09
+board$ sudo ./yolo_board ~/fpga_blobs_person --frames ~/MOT20-05 --out ~/out_MOT20-05
+```
+It first repeats the bit-exact check of Step 17 (expect `RESULT OK`), then prints a line every 20 frames and writes `detections.csv` and `timings.csv` (`--max-frames N` stops early).
+
+**3. Score and make the video (WSL).**
+```bash
+$ scp -r ubuntu@<ip>:~/out_MOT17-09 ubuntu@<ip>:~/out_MOT20-05 demo_run/
+$ python3 demo/eval_video.py --run demo_run/MOT17-09 --results demo_run/out_MOT17-09 --mot17 data/MOT17 --thr 0.3
+$ python3 demo/eval_video.py --run demo_run/MOT20-05 --results demo_run/out_MOT20-05 --mot20 data/MOT20 --thr 0.3
+```
+Each results folder gets `summary.txt` (AP50/AP, precision/recall/F1, latency mean/median/p95), `per_frame.csv`, `latency.png`, `stills/` and `demo.mp4` (green box = matches a ground-truth person, red = no match; the title bar shows frame, accelerator ms, TP/FP/FN, F1). `--thr` is the score threshold for the per-frame counts and the video; AP50/AP do not depend on it. The AP50 over a subset of frames is not exactly the AP50 of the whole sequence.
+
+The latency figures are accelerator time (about 264.7 ms, constant) and decode + NMS (varies with the number of candidates); reading and converting the frame on the Arm cores is listed separately in `summary.txt` because a camera pipeline would do it differently. `demo/test_decode.cpp` checks the decode on the PC against the test frame (`g++ -O2 -std=c++14 -Iboard_bringup/host demo/test_decode.cpp -o test_decode`).
 
 ---
 

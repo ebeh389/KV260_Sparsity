@@ -1,6 +1,6 @@
 // yolo_board.cpp -- runs yolo_net on the KV260 (Linux, root):  loads the exported blobs and the plan, starts the accelerator, times it, checks the heads.
 //   (on the board)  gcc -c reg_access.c dma_buffer.c ; g++ -O2 -std=c++14 yolo_board.cpp reg_access.o dma_buffer.o -o yolo_board
-//   sudo ./yolo_board <blob_dir> [--runs N] [--per-op] [--tile OP:R:W ...] [--seconds S --power <hwmon file>] [--ctrl 0xA0000000]
+//   sudo ./yolo_board <blob_dir> [--runs N] [--frames DIR --out DIR [--max-frames N]] [--per-op] [--tile OP:R:W ...] [--seconds S --power <hwmon file>] [--ctrl 0xA0000000]
 //   --tile OP:R:W  overrides the tile (R rows x W columns, pooled ops need even sizes) of operation OP (0 = c0 ...) for tile-size experiments
 // blob_dir: weights.bin bias.bin mult.bin input.bin size_hw.txt (+ head1_expected.bin head2_expected.bin).
 // Needs the fpga_dma_buf.ko module loaded with buf_size_kb >= 96000 (see README) and the bitstream loaded.
@@ -9,6 +9,7 @@ extern "C" {
 #include "dma_buffer.h"
 }
 #include "net_def.h"
+#include "decode_person.h"
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -42,7 +43,7 @@ static double run_once(int nops) {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s <blob_dir> [--runs N] [--per-op] [--seconds S --power file] [--ctrl 0xA0000000]\n", argv[0]); return 1; }
-    std::string dir = argv[1]; int runs = 10; bool per_op = false; std::vector<int> tl; double seconds = 0; std::string power_file; uint32_t ctrl = 0xA0000000u;
+    std::string dir = argv[1]; int runs = 10; bool per_op = false; std::vector<int> tl; double seconds = 0; std::string power_file; uint32_t ctrl = 0xA0000000u; std::string frames_dir, out_dir = "."; int max_frames = 0;
     for (int i = 2; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--runs" && i + 1 < argc) runs = atoi(argv[++i]);
@@ -50,6 +51,9 @@ int main(int argc, char **argv) {
         else if (a == "--tile" && i + 1 < argc) { int o, r, w; if (sscanf(argv[++i], "%d:%d:%d", &o, &r, &w) != 3 || o < 0 || o >= NUM_OPS || r < 1 || w < 1 || r > 16 || w > 16) { fprintf(stderr, "bad --tile (use OP:R:W, R,W <= 16)\n"); return 1; } tl.push_back(o); tl.push_back(r); tl.push_back(w); }
         else if (a == "--seconds" && i + 1 < argc) seconds = atof(argv[++i]);
         else if (a == "--power" && i + 1 < argc) power_file = argv[++i];
+        else if (a == "--frames" && i + 1 < argc) frames_dir = argv[++i];
+        else if (a == "--out" && i + 1 < argc) out_dir = argv[++i];
+        else if (a == "--max-frames" && i + 1 < argc) max_frames = atoi(argv[++i]);
         else if (a == "--ctrl" && i + 1 < argc) ctrl = (uint32_t)strtoul(argv[++i], nullptr, 0);
     }
     int H0 = 0, W0 = 0; { std::ifstream s(dir + "/size_hw.txt"); if (!(s >> H0 >> W0)) { fprintf(stderr, "missing size_hw.txt\n"); return 1; } }
@@ -113,6 +117,54 @@ int main(int argc, char **argv) {
         } else printf("head%d written (no expected file to compare)\n", k + 1);
     }
     printf(bad ? "RESULT MISMATCH\n" : "RESULT OK (bit-identical)\n");
+
+    // ---- frames mode: detect people in every frame listed in DIR/frames.txt (raw uint8 RGB [3][H0][W0] files made by demo/prep_frames.py)
+    if (!frames_dir.empty()) {
+        std::vector<char> lutb; DecodeCfg dc;
+        if (!rd(frames_dir + "/input_lut.bin", lutb) || lutb.size() != 512 || !load_decode_cfg(frames_dir + "/decode.txt", dc)) { fprintf(stderr, "need input_lut.bin and decode.txt in %s (run demo/prep_frames.py)\n", frames_dir.c_str()); return 1; }
+        const int16_t *lut = (const int16_t *)lutb.data();
+        std::ifstream fl(frames_dir + "/frames.txt"); std::string name; std::vector<std::string> names;
+        while (std::getline(fl, name)) if (!name.empty()) names.push_back(name);
+        if (max_frames > 0 && (int)names.size() > max_frames) names.resize(max_frames);
+        FILE *fd = fopen((out_dir + "/detections.csv").c_str(), "w"), *ft = fopen((out_dir + "/timings.csv").c_str(), "w");
+        if (!fd || !ft) { fprintf(stderr, "cannot write to %s\n", out_dir.c_str()); return 1; }
+        fprintf(fd, "frame,x1,y1,x2,y2,score\n"); fprintf(ft, "frame,load_ms,accel_ms,decode_ms,dets\n");
+        std::vector<uint8_t> rgb((size_t)3 * H0 * W0);
+        const int h1 = plan.H[T_Y1], w1 = plan.W[T_Y1], h2 = plan.H[T_Y2], w2 = plan.W[T_Y2];
+        std::vector<int16_t> o1((size_t)HEAD_G * 8 * h1 * w1), o2((size_t)HEAD_G * 8 * h2 * w2);
+        auto unpack = [&](int tt, std::vector<int16_t> &o) {
+            const int h = plan.H[tt], w = plan.W[tt];
+            const uint64_t *src = (const uint64_t *)(base + o_arena + (size_t)plan.tensor_off[tt] * 16);
+            for (int g = 0; g < HEAD_G; g++) for (int p = 0; p < h * w; p++) {
+                unsigned __int128 wd = ((unsigned __int128)src[2 * ((size_t)g * h * w + p) + 1] << 64) | src[2 * ((size_t)g * h * w + p)];
+                for (int c = 0; c < 8; c++) { int v = (int)((wd >> (c * 10)) & 0x3FF); if (v & 0x200) v -= 1024; o[((size_t)(g * 8 + c) * h * w) + p] = (int16_t)v; }
+            }
+        };
+        uint64_t *dst = (uint64_t *)(base + o_arena + (size_t)plan.tensor_off[T_IMG] * 16);
+        for (size_t f = 0; f < names.size(); f++) {
+            double t0 = now();
+            std::ifstream in(frames_dir + "/" + names[f], std::ios::binary); in.read((char *)rgb.data(), rgb.size());
+            if (!in) { fprintf(stderr, "cannot read frame %s\n", names[f].c_str()); return 1; }
+            const size_t pl = (size_t)H0 * W0;
+            for (size_t p = 0; p < pl; p++) {   // 3 colour channels through the LUT, 5 padding channels stay 0
+                const uint32_t r = (uint32_t)lut[rgb[p]] & 0x3FF, g = (uint32_t)lut[rgb[pl + p]] & 0x3FF, b = (uint32_t)lut[rgb[2 * pl + p]] & 0x3FF;
+                dst[2 * p] = (uint64_t)r | ((uint64_t)g << 10) | ((uint64_t)b << 20); dst[2 * p + 1] = 0;
+            }
+            const double t1 = now();
+            const double ta = run_once(NUM_OPS);
+            if (ta < 0) { fprintf(stderr, "timeout on frame %zu\n", f); return 2; }
+            const double t2 = now();
+            unpack(T_Y1, o1); unpack(T_Y2, o2);
+            std::vector<Det> d = decode_person(o1.data(), h1, w1, o2.data(), h2, w2, dc);
+            const double t3 = now();
+            for (const Det &x : d) fprintf(fd, "%zu,%.2f,%.2f,%.2f,%.2f,%.5f\n", f, x.x1, x.y1, x.x2, x.y2, x.score);
+            fprintf(ft, "%zu,%.2f,%.2f,%.2f,%zu\n", f, (t1 - t0) * 1e3, ta * 1e3, (t3 - t2) * 1e3, d.size());
+            if (f % 20 == 0) { printf("frame %zu/%zu: accelerator %.1f ms, %zu detections\n", f + 1, names.size(), ta * 1e3, d.size()); fflush(stdout); }
+        }
+        fclose(fd); fclose(ft);
+        printf("done: %zu frames -> %s/detections.csv, timings.csv\n", names.size(), out_dir.c_str());
+        return 0;
+    }
 
     // ---- timing
     std::vector<double> ts;

@@ -30,3 +30,5 @@ board_bringup/kmod/*.mod*
 board_bringup/kmod/modules.order
 board_bringup/kmod/Module.symvers
 board_bringup/kmod/.*.cmd
+
+demo_run/
