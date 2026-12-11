@@ -418,13 +418,16 @@ board$ sudo ./yolo_board ~/fpga_blobs_person --frames ~/MOT20-05 --out ~/out_MOT
 ```
 It first repeats the bit-exact check of Step 17 (expect `RESULT OK`), then prints a line every 20 frames and writes `detections.csv` and `timings.csv` (`--max-frames N` stops early).
 
-**3. Score and make the video (WSL).**
+**3. Score and make the video (WSL).** The video needs OpenCV, which is not in the environment of Step 3 (once):
 ```bash
+$ pip install opencv-python-headless
 $ scp -r ubuntu@<ip>:~/out_MOT17-09 ubuntu@<ip>:~/out_MOT20-05 demo_run/
-$ python3 demo/eval_video.py --run demo_run/MOT17-09 --results demo_run/out_MOT17-09 --mot17 data/MOT17 --thr 0.3
-$ python3 demo/eval_video.py --run demo_run/MOT20-05 --results demo_run/out_MOT20-05 --mot20 data/MOT20 --thr 0.3
+$ python3 demo/eval_video.py --run demo_run/MOT17-09 --results demo_run/out_MOT17-09 --mot17 data/MOT17 --thr 0.5
+$ python3 demo/eval_video.py --run demo_run/MOT20-05 --results demo_run/out_MOT20-05 --mot20 data/MOT20 --thr 0.5
 ```
-Each results folder gets `summary.txt` (AP50/AP, precision/recall/F1, latency mean/median/p95), `per_frame.csv`, `latency.png`, `stills/` and `demo.mp4` (green box = matches a ground-truth person, red = no match; the title bar shows frame, accelerator ms, TP/FP/FN, F1). `--thr` is the score threshold for the per-frame counts and the video; AP50/AP do not depend on it. The AP50 over a subset of frames is not exactly the AP50 of the whole sequence.
+Each results folder gets `summary.txt` (AP50/AP, precision/recall/F1, latency mean/median/p95), `per_frame.csv`, `latency.png`, `stills/` and `demo.mp4` (green box = matches a ground-truth person, red = no match; the title bar shows frame, accelerator ms, TP/FP/FN, F1). `--thr` is the score threshold for the per-frame counts and the video (0.5 gives far fewer false alarms than 0.3); AP50/AP do not depend on it. The AP50 over a subset of frames is not exactly the AP50 of the whole sequence.
+
+Expected on the board with `--thr 0.5` (200 frames each): MOT17-09 F1 about 62% (precision 61%, recall 64%), decode + NMS about 5.6 ms; MOT20-05 precision about 97%, recall about 44%, decode + NMS about 52 ms. MOT20-05 has about 200 people per frame but the detector returns at most 100 boxes per frame (the COCO convention used in training and evaluation), so its recall cannot exceed about 50%; its decode time is higher because a crowded scene leaves many candidate boxes for NMS.
 
 The latency figures are accelerator time (about 264.7 ms, constant) and decode + NMS (varies with the number of candidates); reading and converting the frame on the Arm cores is listed separately in `summary.txt` because a camera pipeline would do it differently. `demo/test_decode.cpp` checks the decode on the PC against the test frame (`g++ -O2 -std=c++14 -Iboard_bringup/host demo/test_decode.cpp -o test_decode`).
 
